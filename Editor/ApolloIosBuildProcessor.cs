@@ -19,11 +19,17 @@ namespace BFG.Apollo.EditorTools
     /// Editor/ folder, where Bfg.Apollo.Editor.asmdef compiles it); in this repo it compiles under
     /// Bfg.Apollo.EditorBuild.asmdef. It must therefore use only Unity/editor/.NET types — no SDK internals.
     ///
+    /// Both steps apply only when Apollo drives Firebase Analytics: the processor does nothing unless
+    /// <c>Resources/BfgFirebaseSettings</c> exists with <c>enableFirebase</c> and <c>enableAnalytics</c>
+    /// both on. A game that runs Firebase Analytics itself (or keeps Apollo's Analytics off) keeps its
+    /// own Info.plist entries, kill switch included.
+    ///
     /// Apollo applies the GDPR decision at runtime through <c>FirebaseAnalytics.SetConsent</c>
     /// (Consent Mode), which needs Firebase to initialize at launch, so:
     /// <list type="bullet">
-    /// <item><c>FIREBASE_ANALYTICS_COLLECTION_ENABLED</c> is removed (it shuts Firebase down at launch).</item>
-    /// <item>A Boolean-false <c>GOOGLE_ANALYTICS_DEFAULT_ALLOW_ANALYTICS_STORAGE</c> is rewritten to true —
+    /// <item><c>FIREBASE_ANALYTICS_COLLECTION_ENABLED</c> is removed (set to NO it shuts Firebase down at
+    /// launch; any other value is redundant).</item>
+    /// <item>A false <c>GOOGLE_ANALYTICS_DEFAULT_ALLOW_ANALYTICS_STORAGE</c> (Boolean, integer or string) is rewritten to Boolean true —
     /// earlier Apollo guidance (Android) set analytics_storage to false, which would keep it denied for
     /// every user; a game post-process that copied that advice is corrected the same way.</item>
     /// <item>Missing defaults are added: <c>GOOGLE_ANALYTICS_DEFAULT_ALLOW_ANALYTICS_STORAGE</c> and
@@ -45,7 +51,7 @@ namespace BFG.Apollo.EditorTools
         public const string AdPersonalizationKey = "GOOGLE_ANALYTICS_DEFAULT_ALLOW_AD_PERSONALIZATION_SIGNALS";
 
         private const string EuConsentPolicy = "eu_consent_policy";
-        private const string LogPrefix = "[Apollo Build] ";
+        private const string LogPrefix = ApolloFirebaseBuildSettings.LogPrefix;
 
         public int callbackOrder => 999;
 
@@ -62,6 +68,12 @@ namespace BFG.Apollo.EditorTools
         public void OnPostprocessBuild(BuildReport report)
         {
             if (report.summary.platform != BuildTarget.iOS) return;
+
+            if (!ApolloFirebaseBuildSettings.IsApolloAnalyticsEnabled())
+            {
+                Debug.Log(ApolloFirebaseBuildSettings.NotEnabledMessage("Info.plist"));
+                return;
+            }
 
             var plistPath = Path.Combine(report.summary.outputPath, "Info.plist");
             if (!File.Exists(plistPath))
@@ -95,15 +107,22 @@ namespace BFG.Apollo.EditorTools
             var result = new Result();
             var values = plist.root.values;
 
-            if (values.Remove(KillSwitchKey))
+            if (values.TryGetValue(KillSwitchKey, out var killSwitch))
             {
+                var disablesCollection = IsFalse(killSwitch);
+                values.Remove(KillSwitchKey);
                 result.Changed = true;
-                result.Warnings.Add($"Removed {KillSwitchKey} from Info.plist: it shuts Firebase down at launch and defeats " +
-                                    "Consent Mode (Apollo applies GDPR consent via FirebaseAnalytics.SetConsent).");
+                result.Warnings.Add(disablesCollection
+                    ? $"Removed {KillSwitchKey}=NO from Info.plist: it shuts Firebase down at launch and defeats " +
+                      "Consent Mode (Apollo applies GDPR consent via FirebaseAnalytics.SetConsent)." +
+                      ApolloFirebaseBuildSettings.OptOutHint
+                    : $"Removed {KillSwitchKey} from Info.plist: its value did not disable collection, so nothing changes " +
+                      "at runtime, but Apollo manages Analytics collection through Consent Mode and the entry is redundant.");
             }
 
-            if (values.TryGetValue(AnalyticsStorageKey, out var analyticsStorage)
-                && analyticsStorage is PlistElementBoolean storageFlag && !storageFlag.value)
+            // Any false spelling counts (Boolean NO, 0, "NO", "false"): a string or integer false would
+            // otherwise survive, count as "already present", and keep analytics_storage denied.
+            if (values.TryGetValue(AnalyticsStorageKey, out var analyticsStorage) && IsFalse(analyticsStorage))
             {
                 plist.root.SetBoolean(AnalyticsStorageKey, true);
                 result.Changed = true;
@@ -117,6 +136,26 @@ namespace BFG.Apollo.EditorTools
             SetStringIfAbsent(plist, AdPersonalizationKey, EuConsentPolicy, result);
 
             return result;
+        }
+
+        // False as Info.plist can spell it: Boolean NO, integer 0, or one of the strings NSString.boolValue
+        // reads as NO.
+        private static bool IsFalse(PlistElement element)
+        {
+            switch (element)
+            {
+                case PlistElementBoolean flag:
+                    return !flag.value;
+                case PlistElementInteger number:
+                    return number.value == 0;
+                case PlistElementString text:
+                    var value = (text.value ?? string.Empty).Trim();
+                    return value.Equals("false", StringComparison.OrdinalIgnoreCase)
+                        || value.Equals("no", StringComparison.OrdinalIgnoreCase)
+                        || value == "0";
+                default:
+                    return false;
+            }
         }
 
         private static void SetBooleanIfAbsent(PlistDocument plist, string key, bool value, Result result)

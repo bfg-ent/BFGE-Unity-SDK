@@ -18,11 +18,17 @@ namespace BFG.Apollo.EditorTools
     /// Editor/ folder, where Bfg.Apollo.Editor.asmdef compiles it); in this repo it compiles under
     /// Bfg.Apollo.EditorBuild.asmdef. It must therefore use only Unity/editor/.NET types — no SDK internals.
     ///
+    /// Both steps apply only when Apollo drives Firebase Analytics: the processor does nothing unless
+    /// <c>Resources/BfgFirebaseSettings</c> exists with <c>enableFirebase</c> and <c>enableAnalytics</c>
+    /// both on. A game that runs Firebase Analytics itself (or keeps Apollo's Analytics off) keeps its
+    /// own manifest entries, kill switch included.
+    ///
     /// Apollo applies the GDPR decision at runtime through <c>FirebaseAnalytics.SetConsent</c>
     /// (Consent Mode). That only works when Firebase initializes at launch, so:
     /// <list type="bullet">
-    /// <item><c>firebase_analytics_collection_enabled</c> is removed (it shuts Firebase down at launch,
-    /// losing the Play Billing <c>in_app_purchase</c> observer and the Install Referrer for the session).</item>
+    /// <item><c>firebase_analytics_collection_enabled</c> is removed (set to <c>false</c> it shuts Firebase
+    /// down at launch, losing the Play Billing <c>in_app_purchase</c> observer and the Install Referrer for
+    /// the session; any other value is redundant).</item>
     /// <item>A <c>google_analytics_default_allow_analytics_storage</c> of <c>false</c> is rewritten to
     /// <c>true</c> — earlier Apollo guidance told games to add it, which would keep analytics_storage
     /// denied for every user.</item>
@@ -45,7 +51,7 @@ namespace BFG.Apollo.EditorTools
         public const string AdUserDataKey = "google_analytics_default_allow_ad_user_data";
         public const string AdPersonalizationKey = "google_analytics_default_allow_ad_personalization_signals";
 
-        private const string LogPrefix = "[Apollo Build] ";
+        private const string LogPrefix = ApolloFirebaseBuildSettings.LogPrefix;
 
         private static readonly XNamespace Android = "http://schemas.android.com/apk/res/android";
 
@@ -73,6 +79,12 @@ namespace BFG.Apollo.EditorTools
         /// <param name="path">Root of the generated unityLibrary Gradle module.</param>
         public void OnPostGenerateGradleAndroidProject(string path)
         {
+            if (!ApolloFirebaseBuildSettings.IsApolloAnalyticsEnabled())
+            {
+                Debug.Log(ApolloFirebaseBuildSettings.NotEnabledMessage("Android manifests"));
+                return;
+            }
+
             var libraryPath = Path.Combine(path, "src", "main", "AndroidManifest.xml");
             if (!File.Exists(libraryPath))
             {
@@ -136,10 +148,16 @@ namespace BFG.Apollo.EditorTools
 
             foreach (var killSwitch in MetaData(manifest, KillSwitchKey).ToList())
             {
+                var disablesCollection = string.Equals(
+                    (string)killSwitch.Attribute(Android + "value"), "false", StringComparison.OrdinalIgnoreCase);
                 killSwitch.Remove();
                 changed = true;
-                result.Warnings.Add($"Removed {KillSwitchKey} from the {module} manifest: it shuts Firebase down at launch " +
-                                    "and defeats Consent Mode (Apollo applies GDPR consent via FirebaseAnalytics.SetConsent).");
+                result.Warnings.Add(disablesCollection
+                    ? $"Removed {KillSwitchKey}=\"false\" from the {module} manifest: it shuts Firebase down at launch " +
+                      "and defeats Consent Mode (Apollo applies GDPR consent via FirebaseAnalytics.SetConsent)." +
+                      ApolloFirebaseBuildSettings.OptOutHint
+                    : $"Removed {KillSwitchKey} from the {module} manifest: its value did not disable collection, so " +
+                      "nothing changes at runtime, but Apollo manages Analytics collection through Consent Mode and the entry is redundant.");
             }
 
             foreach (var analyticsStorage in MetaData(manifest, AnalyticsStorageKey))
