@@ -93,6 +93,7 @@ Firebase Unity SDK 14.x has requirements of its own:
 | iOS deployment target | 15.0 or later |
 | Android `minSdkVersion` | 24 or later |
 | iOS dependency manager | Swift Package Manager only — 14.x declares no Firebase pods |
+| macOS, for Firebase in the Unity Editor | Not macOS 14 or older: Firebase's desktop library does not load there (Firebase Unity SDK issue #1594; not new in 14.x, the 13.13.0 library has the same dependency). 14.x builds that library for macOS 26; Apollo used it on macOS 26 only, and macOS 15 was not tested. Device builds are not affected |
 
 1. Download the **Firebase Unity SDK** zip from <https://firebase.google.com/download/unity> and
    extract it.
@@ -109,7 +110,11 @@ Firebase Unity SDK 14.x has requirements of its own:
    Resolve**. iOS needs no Editor step: at export EDM4U adds the Firebase Swift packages to the
    Xcode project, and Xcode downloads them the first time the project is opened or built, so the
    build machine needs network access to GitHub. Open `Unity-iPhone.xcworkspace` when the export
-   has one, otherwise `Unity-iPhone.xcodeproj`. After changing the Firebase version, export with
+   has one, otherwise `Unity-iPhone.xcodeproj`. With EDM4U's default settings it has one: EDM4U
+   still writes a Podfile, with no Firebase pods in it, and runs `pod install`, so CocoaPods is
+   still used on the build machine even though Firebase does not come through it. Leave the iOS
+   Resolver's CocoaPods integration at its default: with it set to **None**, EDM4U adds no Swift
+   packages either (EDM4U issue #767). After changing the Firebase version, export with
    **Replace**, not **Append**: appending to an export made with the previous version keeps that
    version's `firebase-ios-sdk` package reference and native Firebase libraries in the Xcode
    project next to the new ones.
@@ -183,6 +188,12 @@ BFGUnitySDK.Initialize();
 Notification taps (cold start and warm background) are handled by the SDK and delivered as
 `OnMessageOpened` — no extra game code. See `FIREBASE_DESIGN.md` for the delivery rules.
 
+> **Do not turn on Firebase's installation-ID registration** (`FirebaseMessagingInstallationIdEnabled`
+> in `Info.plist`, `firebase_messaging_installation_id_enabled` in the Android manifest). Apollo
+> uses Firebase's token API. With the iOS key on, Firebase hands out no FCM token, so
+> `OnFcmTokenReceived`, `GetFcmToken` and the token upload get nothing; the Android flag switches
+> the app to the same installation-ID registration. Neither is set by default.
+
 ### 5b. GDPR consent → Analytics Consent Mode
 
 Apollo pushes the GDPR decision into Firebase **Consent Mode** (Crashlytics is not consent-gated).
@@ -255,6 +266,10 @@ that write** — a game post-process must not write the kill switch.
    `GOOGLE_ANALYTICS_DEFAULT_ALLOW_ANALYTICS_STORAGE = NO`, which it rewrites to YES as legacy
    guidance).
 5. **Crashlytics dSYM upload** — ensure it is configured so crash reports are symbolicated.
+   Firebase's editor code adds a **Crashlytics Run Script** build phase that calls the `run` tool
+   inside the `firebase-ios-sdk` package checkout. It looks for that checkout under the build's
+   derived-data folder (`SourcePackages/checkouts/`), so a build that keeps the package checkouts
+   somewhere else (`xcodebuild -clonedSourcePackagesDirPath`) fails at this phase.
 
 > **Do NOT set `FirebaseCrashlyticsCollectionEnabled = false`** (or the Android equivalent in
 > step 7). Crashlytics is intentionally not consent-gated; disabling it at startup would kill
@@ -385,6 +400,10 @@ On a device (fresh install where noted):
 | Build log says "Apollo Firebase Analytics is not enabled … left untouched" | The build processors skipped this build: `Resources/BfgFirebaseSettings` is missing, or `enableFirebase` / `enableAnalytics` is off (§4) |
 | `NotificationTitle`/`NotificationBody` null in `OnMessageOpened` on Android | FCM platform behavior (the tap intent strips the notification block) — put anything needed on open into the `data` payload |
 | EDM4U Android resolution failures | Enable **Custom Gradle Properties Template** in Player Settings so EDM4U can write the AndroidX/Jetifier properties, then re-resolve |
+| Xcode build fails at **Crashlytics Run Script** with `Could not find FirebaseCrashlytics 'run' script` | The Swift package checkouts are not under the build's derived-data folder, where the script looks for Firebase's `run` tool (§6.5) |
+| Xcode project lists `firebase-ios-sdk` twice, or has old `libFirebaseCpp*.a` files next to the `.xcframework` ones, after a Firebase upgrade | The export was appended to one made with the previous Firebase version. Export with **Replace** (§1.3) |
+| Exported Xcode project has no Firebase Swift packages | The EDM4U iOS Resolver's CocoaPods integration is set to **None**; set it back to its default (§1.3) |
+| No FCM token on iOS, log says the token is not available because `FirebaseMessagingInstallationIdEnabled` is set | Remove that key from `Info.plist` (§5a) |
 
 ## 11. Dev-only notes (do not ship enabled)
 
