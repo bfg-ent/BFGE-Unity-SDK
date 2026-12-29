@@ -227,6 +227,67 @@ A single Unity UI (uGUI) implementation shared across iOS and Android, built **e
 - **Consuming-project dependency:** TextMeshPro (TMP Essential Resources imported, for `TMP_Settings.defaultFontAsset`) is required — a near-universal Unity dependency already, and stated explicitly as an integration prerequisite in the integration guide.
 - Accept-gating logic (all checkboxes checked, age verified, scrolled to bottom) lives in `PolicyPageView`, reading directly off the bound `Policy`/`PolicyConfig` model — no separate "rules engine." Accept starts non-interactable (fail-closed) and the **first gate evaluation is deferred until after the build frame's canvas layout pass** (`ConsentDialogController.LateUpdate` ticks `PolicyPageView.TickInitialGateRefresh`, which waits out the build frame and any zero-height rects). A synchronous first check is not salvageable — even `LayoutRebuilder.ForceRebuildLayoutImmediate` does not reliably resolve this nested LayoutGroup + ContentSizeFitter + TMP hierarchy, and pre-layout rects report Unity's default 100x100 (nonzero garbage), which made the "content fits, nothing to scroll" branch enable Accept without any scrolling. The bottom decision is split into two pure helpers: `PolicyPageView.IsAtBottom` (gate currently passes — includes the fits-without-scrolling case, and treats unresolved zero-height layout as never-at-bottom) and `IsScrollEarnedBottom` (content overflows *and* was scrolled to the bottom — the only state that latches sticky and survives rotation rebuilds; the fits auto-pass deliberately never latches). The deferred first check is also **bounded**: if the rect heights never resolve above zero (degenerate layout, e.g. an empty policy body server-side), `TickInitialGateRefresh` gives up after ~1s (60 ticks), logs a warning, and fails open on the scroll gate for that build (checkbox/age gates still apply) rather than leaving Accept permanently locked on a mandatory dialog — mirroring the SDK's malformed-payload fail-open stance. The timeout state is per-build, so a later rebuild whose layout resolves normally re-evaluates honestly.
 
+#### Dialog font
+
+`PolicyFontProvider` supplies one font asset for all dialog text, built once per app run:
+
+- **Base font priority:** `ConsentSettings.consentDialogFont` (game override) → Apollo's bundled `Resources/Apollo/ApolloConsent SDF` (LiberationSans, Static) → the project's TMP default (only if the bundled asset is missing).
+- **The base asset is never modified** — the dialog uses an Apollo-owned copy. A **Static** base is cloned (`Instantiate`; sharing the read-only atlas is safe). A **Dynamic** base is not cloned, because a clone shares the atlas texture and both assets would rasterize new glyphs into the same regions, corrupting each other; a fresh dynamic asset is built from the base's source font file with the same atlas settings instead. That copy takes over the base's material preset (shader, outline, dilate, underlay), weight / style settings, fallback list and — when sampled at the same point size — face metrics, but keeps its own atlas, which starts empty and fills on demand. A Dynamic base with no source font file (e.g. Dynamic OS) falls back to the clone, with a warning.
+- **CJK fallbacks** are dynamic font assets created from the device's own OS fonts and appended to the copy. This step is isolated: if no CJK font is found, or anything in it throws, the dialog still uses the base copy (only the fallbacks are lost). The one exception is the TMP-default path, where no fallbacks means TMP's default is used as-is.
+
+#### Regenerating the bundled font asset (SDK maintainers)
+
+This is done in the Apollo_Rebuild repo only; games never need it.
+
+The font asset (`Assets/SDK/Resources/Apollo/ApolloConsent SDF.asset`) is committed in the repo
+and ships via `copy-apollo-dlls.sh`. It only needs regenerating if the source TTF or the
+character coverage changes. Every setting below matters — the defaults produce a broken asset.
+
+1. In Unity Editor, open **Window → TextMeshPro → Font Asset Creator** and set:
+
+   | Field | Setting |
+   |---|---|
+   | Source Font | `Assets/TextMesh Pro/Fonts/LiberationSans.ttf` (Font Face: Regular) |
+   | Sampling Point Size | **Custom Size**, **60** — not the default "Auto Sizing" |
+   | Padding | **6**, with the **px** button selected — not the default "%" |
+   | Packing Method | Optimum |
+   | Atlas Resolution | 2048 × 2048 |
+   | Character Set | **Unicode Range (Hex)** with the sequence below — not "ASCII" |
+   | Render Mode | SDFAA |
+   | Get Font Features | **unticked** |
+
+   Character Sequence (Hex):
+
+   ```
+   20-7E,A0-17F,218-21B,2C6-2C7,2D8-2DD,384-3CE,400-45F,490-491,2000-206F,20AC,2122,2212,25A1
+   ```
+
+2. Click **Generate Font Atlas**. In the report under the preview, "Excluded characters" must be 0
+   (some characters are listed as missing because the TTF lacks them; that is expected).
+3. Click **Save as…** and overwrite `Assets/SDK/Resources/Apollo/ApolloConsent SDF.asset`. Saving
+   over the existing file keeps its `.meta` and GUID.
+4. Check the saved file: about 8–9 MB, and it contains `m_PointSize: 60`, `m_AtlasPadding: 6`
+   and 561 `m_Unicode:` entries.
+5. Commit the updated `.asset`, then run `copy-apollo-dlls.sh` to ship it in the package. No DLL
+   rebuild is needed.
+
+Why these settings:
+
+- **Sampling size 60 and padding 6 must match the OS fallback fonts.** `PolicyFontProvider`
+  creates the CJK fallback assets at `SAMPLING_POINT_SIZE = 60` / `ATLAS_PADDING = 6`. TextMeshPro
+  scales underline position and thickness by the ratio between the base font's and the fallback's
+  sampling sizes, so a mismatch ("Auto Sizing" picks about 357) draws link underlines as thick
+  bars one line too low whenever a link contains a fallback glyph, and makes fallback glyphs look
+  heavier than their neighbours in bold text.
+- **The character set must cover accented Latin and typographic punctuation.** The ranges add
+  Latin-1 and Latin Extended-A (German, French, Spanish, Italian, Portuguese, Nordic, Polish,
+  Turkish, Czech, Hungarian, Romanian), Greek, basic Cyrillic, curly quotes, dashes, the bullet
+  used for list items, and the euro and trademark signs. Anything missing from the atlas is drawn
+  from the OS CJK font instead, which has taller line metrics and gives uneven line spacing. With
+  the plain "ASCII" preset every `ä`, `é`, `’` or `•` does that.
+- **Get Font Features stays off.** It imports about 70,000 kerning pairs, growing the file from
+  about 8 MB to 37 MB and adding load time and memory on devices.
+
 ### 4.3 HTML rendering
 
 The server sends real HTML; Unity's TextMeshPro supports only a constrained rich-text tag subset, not arbitrary HTML. `PolicyHtmlRenderer` maps the supported tag set (`h1`-`h6`, `strong`/`b`, `em`/`i`, `a href`, `ul`/`ol`/`li`, `br`/`p`) into TMP rich text and a real TMP `<link="...">` tag for `<a href>` (the href is captured and used as the link id), stripping/escaping anything outside that set so unrecognized markup never leaks into the UI (entity decoding happens *before* the tag-whitelist strip, not after, so entity-encoded markup can't smuggle a tag past the filter). TMP links are not automatically clickable — `TmpLinkClickHandler`, a small `IPointerClickHandler` component `PolicyPageView` attaches to the body text `GameObject`, uses `TMP_TextUtilities.FindIntersectingLink` to detect a tap on a `<link>` span and calls `Application.OpenURL` with the captured href.

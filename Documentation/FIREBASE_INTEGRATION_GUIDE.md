@@ -35,7 +35,8 @@ for that session.
    which the previous version of this guide told Android games to add.
 3. **Add nothing.** Apollo's editor build processors (shipped in the package's `Editor/` folder) write
    the four Consent Mode defaults into every build. They also strip leftover kill-switch entries, with
-   a warning in the Unity console:
+   a warning in the Unity console. (They run only when `BfgFirebaseSettings` has `enableFirebase` and
+   `enableAnalytics` on; otherwise your manifest / `Info.plist` is left untouched.)
 
    | Android `<application>` meta-data | iOS `Info.plist` key | Value |
    |---|---|---|
@@ -48,7 +49,8 @@ for that session.
    region). The processors run at `callbackOrder` 999. A post-process of yours ordered **above 999**
    that still writes the kill switch runs after them and re-breaks Firebase, so don't write it in any
    post-process.
-4. **Firebase Unity SDK 11.6.0 or later** (required for `FirebaseAnalytics.SetConsent`).
+4. **Firebase Unity SDK 12.1.0 or later** (the first release whose native SDKs understand the
+   `eu_consent_policy` default; `SetConsent` with the ad consent types alone needs 11.7.0).
 5. **Custom `IFirebaseAdapter` only** (most games don't have one): map the consent bool to
    `SetConsent` yourself. `true` → `analytics_storage`, `ad_storage`, `ad_user_data` and
    `ad_personalization` all granted. `false` → only `ad_user_data` and `ad_personalization` denied.
@@ -65,7 +67,9 @@ consent call.
 - `LogFirebaseEvent` is no longer dropped before consent. Events flow from launch, with the ad
   signals denied until acceptance.
 - Installs that declined GDPR under an older Apollo come back with Analytics alive. Apollo clears
-  the persisted kill switch at every launch.
+  the persisted kill switch at every launch (while `enableAnalytics` is on).
+- A user who accepted and later declines keeps `analytics_storage` / `ad_storage` granted. A decline
+  revokes only `ad_user_data` / `ad_personalization`.
 - A game shipping Firebase **without** `Resources/ApolloConsentConfig.json` (Apollo's consent system
   disabled) previously had Analytics off forever. It now collects with the ad signals denied.
 
@@ -74,8 +78,21 @@ consent call.
 Firebase is not published to a public UPM registry, and the Apollo package deliberately declares
 **no** Firebase UPM dependencies — each game imports Firebase itself. The precompiled
 `Bfg.Apollo.dll` only *references* Firebase; without these packages present its Firebase features
-are a logged no-op. **Minimum Firebase Unity SDK: 11.6.0** (Apollo's Consent Mode integration calls
-`FirebaseAnalytics.SetConsent`; Apollo itself is built against 13.13.0).
+are a logged no-op. **Minimum Firebase Unity SDK: 12.1.0** (Apollo's Consent Mode integration calls
+`FirebaseAnalytics.SetConsent` with the ad consent types and writes `eu_consent_policy` defaults).
+Apollo is built and tested against **14.3.0**, which is the recommended version: Firebase Apple SDK
+12 is the last line published to CocoaPods (publishing ended in October 2026), and Firebase Unity
+13.x stays on it.
+
+Firebase Unity SDK 14.x has requirements of its own:
+
+| Requirement | Value |
+|---|---|
+| Unity | 2022.3 LTS or later |
+| Xcode | 26.2 or later (Firebase Apple SDK 13 needs the Swift 6.2.3 compiler) |
+| iOS deployment target | 15.0 or later |
+| Android `minSdkVersion` | 24 or later |
+| iOS dependency manager | Swift Package Manager only — 14.x declares no Firebase pods |
 
 1. Download the **Firebase Unity SDK** zip from <https://firebase.google.com/download/unity> and
    extract it.
@@ -89,12 +106,19 @@ are a logged no-op. **Minimum Firebase Unity SDK: 11.6.0** (Apollo's Consent Mod
    Do **not** import `com.google.firebase.in-app-messaging` — In-App Messaging is not supported by
    the Firebase Unity SDK and is excluded from the Apollo integration.
 3. Resolve native dependencies: **Assets → External Dependency Manager → Android Resolver →
-   Resolve**. On iOS, CocoaPods installs the Firebase pods during the Xcode build.
+   Resolve**. iOS needs no Editor step: at export EDM4U adds the Firebase Swift packages to the
+   Xcode project, and Xcode downloads them the first time the project is opened or built, so the
+   build machine needs network access to GitHub. Open `Unity-iPhone.xcworkspace` when the export
+   has one, otherwise `Unity-iPhone.xcodeproj`. After changing the Firebase version, export with
+   **Replace**, not **Append**: appending to an export made with the previous version keeps that
+   version's `firebase-ios-sdk` package reference and native Firebase libraries in the Xcode
+   project next to the new ones.
 
 ## 2. Add the Firebase app config files (Firebase console, per app)
 
 - **Android**: place `google-services.json` at the **Unity project root**. The Firebase editor
-  tooling converts it into a generated resource library —
+  tooling (inside the Editor from Firebase Unity SDK 14.3.0; a bundled Python tool before that)
+  converts it into a generated resource library —
   `Assets/Plugins/Android/FirebaseApp.androidlib/res/values/google-services.xml` — which is what
   actually reaches the APK. If you replace the json, **regenerate and commit the updated
   `.androidlib`**.
@@ -357,7 +381,8 @@ On a device (fresh install where noted):
 | Analytics events missing from DebugView/console | Debug mode not enabled (§8), `enableAnalytics` off (§4), or Firebase shut down at launch by the kill switch (next row). Consent does not hold events back (§5b). |
 | Firebase shut down at launch (logs show Analytics collection disabled) | The kill switch is still in the merged manifest / exported `Info.plist`. Check for a game post-process ordered above 999 that writes `FIREBASE_ANALYTICS_COLLECTION_ENABLED` / `firebase_analytics_collection_enabled`, and remove it (*Upgrading*, §6.4, §7.4) |
 | `in_app_purchase` missing or under-counted | The kill switch is still in the merged manifest / `Info.plist`, so Firebase never registered its purchase observer at launch. Same fix as the row above |
-| Unity console shows Apollo build warnings about removing the kill switch or rewriting `analytics_storage` | The build output is already fixed, but your manifest / post-process still carries the legacy entries. Remove them (*Upgrading*) |
+| Unity console shows Apollo build warnings about removing the kill switch or rewriting `analytics_storage` | The build output is already fixed, but your manifest / post-process still carries the legacy entries. Remove them (*Upgrading*). The warning says whether the entry was actually disabling collection (`false`) or was only redundant |
+| Build log says "Apollo Firebase Analytics is not enabled … left untouched" | The build processors skipped this build: `Resources/BfgFirebaseSettings` is missing, or `enableFirebase` / `enableAnalytics` is off (§4) |
 | `NotificationTitle`/`NotificationBody` null in `OnMessageOpened` on Android | FCM platform behavior (the tap intent strips the notification block) — put anything needed on open into the `data` payload |
 | EDM4U Android resolution failures | Enable **Custom Gradle Properties Template** in Player Settings so EDM4U can write the AndroidX/Jetifier properties, then re-resolve |
 
