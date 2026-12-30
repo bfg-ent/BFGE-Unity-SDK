@@ -88,7 +88,8 @@ doesn't enable it skips Firebase entirely.
 > **Firebase Consent Mode build processors are bundled.** The package's `Editor/` folder ships
 > `ApolloIosBuildProcessor` and `ApolloAndroidBuildProcessor` (`callbackOrder` 999), which remove
 > the legacy Firebase Analytics kill switch and add the four Consent Mode platform defaults to the
-> exported `Info.plist` / Android manifest on every build — see
+> exported `Info.plist` / Android manifest on every build in which Apollo's Firebase Analytics is
+> enabled (`BfgFirebaseSettings` with `enableFirebase` and `enableAnalytics` on) — see
 > [`Documentation/FIREBASE_INTEGRATION_GUIDE.md`](Documentation/FIREBASE_INTEGRATION_GUIDE.md).
 >
 > **Cross-app device id (iOS):** for the `bfgudid` to be shared across a team's apps and survive
@@ -225,7 +226,7 @@ Reports a failed purchase to the telemetry system. See [`PurchaseFailureData`](#
 
 Apollo owns an end-to-end GDPR/consent flow: on init and on every foreground it checks a backend policy service for outstanding policies and presents them via its own built-in dialog. Requires [`Resources/ApolloConsentConfig.json`](Documentation/APOLLO_SDK_INTEGRATION_GUIDE.md#apolloconsentconfigjson--policy-service-url); if that config is missing/invalid the whole consent system self-disables. Full behavior is documented in [`Documentation/CONSENT_DESIGN.md`](Documentation/CONSENT_DESIGN.md) and [`Documentation/CONSENT_INTEGRATION_GUIDE.md`](Documentation/CONSENT_INTEGRATION_GUIDE.md).
 
-**Dialog font.** The consent dialog renders in Apollo's own bundled font (LiberationSans SDF), independent of the host game's TMP default. To use your own font, set `consentDialogFont` on `BfgConsent.asset` (see [`CONSENT_INTEGRATION_GUIDE.md` → BfgConsent.asset](Documentation/CONSENT_INTEGRATION_GUIDE.md#2-create-assetsresourcesbfgconsentasset)). CJK OS-font fallbacks are always appended regardless of which font is active.
+**Dialog font.** The consent dialog renders in Apollo's own bundled font (LiberationSans SDF), independent of the host game's TMP default. To use your own font, set `consentDialogFont` on `BfgConsent.asset` (see [`CONSENT_INTEGRATION_GUIDE.md` → BfgConsent.asset](Documentation/CONSENT_INTEGRATION_GUIDE.md#2-create-assetsresourcesbfgconsentasset); a Static font asset is recommended). CJK OS-font fallbacks are always appended regardless of which font is active.
 
 #### `AddPolicyListener` / `RemovePolicyListener`
 
@@ -314,7 +315,7 @@ Wraps Firebase Analytics, Crashlytics, and Cloud Messaging (push). Configured vi
 public static void SetFirebaseDataCollectionConsent(bool granted)
 ```
 
-Pushes the user's GDPR decision into Firebase Consent Mode. `true` (accepted, or GDPR not applicable) grants all four consent types; `false` (declined, or not yet answered) denies `ad_user_data` and `ad_personalization` and leaves `analytics_storage` / `ad_storage` at their platform defaults (granted) — Analytics keeps measuring either way. The choice is persisted across sessions (PlayerPrefs `BFG.Apollo.Firebase.DataCollectionConsent`) and re-applied at every Firebase init, so call it once per decision rather than every launch (calling on launch with the stored value is harmless). Has no Firebase effect when `enableAnalytics` is off. Crashlytics is not affected by this call.
+Pushes the user's GDPR decision into Firebase Consent Mode. `true` (accepted, or GDPR not applicable) grants all four consent types; `false` (declined, or not yet answered) denies `ad_user_data` and `ad_personalization` only — `analytics_storage` / `ad_storage` are not sent, so they keep their current state: the platform defaults (granted) until the user first accepts, and granted after that (a later decline revokes the two ad signals, not the storage types). Analytics keeps measuring either way. The choice is persisted across sessions (PlayerPrefs `BFG.Apollo.Firebase.DataCollectionConsent`) and re-applied at every Firebase init, so call it once per decision rather than every launch (calling on launch with the stored value is harmless). Has no Firebase effect when `enableAnalytics` is off, and when Firebase is not enabled at all the decision is still stored so it applies if Firebase is enabled later. Crashlytics is not affected by this call.
 
 > ⚠️ <ins>**Only call this if your game uses its own custom consent system and does not report the decision through [`EnableTargetedAdvertising`](#enabletargetedadvertising).**</ins> Apollo calls it automatically from the built-in consent dialog, the no-GDPR-policy auto-opt-in, and `EnableTargetedAdvertising` — calling it yourself as well is unnecessary and risks overwriting the recorded decision.
 
@@ -502,8 +503,8 @@ Abstraction over the Firebase Unity SDK used by Apollo's `FirebaseController`. *
 
 | Member | Signature | Description |
 |---|---|---|
-| `Initialize` | `void Initialize(FirebaseSettings settings, bool dataCollectionConsentGranted, IFirebaseMessagingListener messagingListener, Action<bool, string> onInitializationComplete)` | Initializes the Firebase SDK (async dependency check) and wires Messaging callbacks. Once Firebase is ready it re-enables Analytics collection (clearing any persisted legacy kill switch) and applies the consent state via Consent Mode; completion callback delivers success + optional failure reason on the Unity main thread. |
-| `SetDataCollectionConsent` | `void SetDataCollectionConsent(bool granted)` | Pushes the GDPR decision into Firebase Consent Mode (Crashlytics unaffected): `true` → `analytics_storage`/`ad_storage`/`ad_user_data`/`ad_personalization` all granted; `false` → only `ad_user_data`/`ad_personalization` denied (storage types left at their platform defaults). |
+| `Initialize` | `void Initialize(FirebaseSettings settings, bool dataCollectionConsentGranted, IFirebaseMessagingListener messagingListener, Action<bool, string> onInitializationComplete)` | Initializes the Firebase SDK (async dependency check) and wires Messaging callbacks. Once Firebase is ready it re-enables Analytics collection (clearing any persisted legacy kill switch) and applies the consent state via Consent Mode — both only when `enableAnalytics` is on; completion callback delivers success + optional failure reason on the Unity main thread. |
+| `SetDataCollectionConsent` | `void SetDataCollectionConsent(bool granted)` | Pushes the GDPR decision into Firebase Consent Mode (Crashlytics unaffected): `true` → `analytics_storage`/`ad_storage`/`ad_user_data`/`ad_personalization` all granted; `false` → only `ad_user_data`/`ad_personalization` denied (storage types not sent, so they keep their current state). |
 | `LogEvent` | `void LogEvent(string eventName, IDictionary<string, object> parameters)` | Logs an Analytics event. Not gated on consent (no-ops only when Analytics is disabled). |
 | `SetUserProperty` | `void SetUserProperty(string name, string value)` | Sets an Analytics user property. |
 | `SetAnalyticsUserId` | `void SetAnalyticsUserId(string userId)` | Sets the Analytics user ID. |
